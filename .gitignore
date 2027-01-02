@@ -4,6 +4,7 @@ __pycache__/
 venv/
 .logs/
 logs/
+calibration.json
 .env
 .idea/
 .vscode/

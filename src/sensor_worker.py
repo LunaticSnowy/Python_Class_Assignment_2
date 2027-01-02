@@ -11,17 +11,17 @@ from typing import NamedTuple, Optional
 
 import serial
 
-
-# Serial configuration.
+# Config.
 PORT: str             = "COM3"
 BAUDRATE: int         = 115200
 SERIAL_TIMEOUT: float = 0.1
 
-ADC_BITS = 12
-ADC_MAX  = (2 ** ADC_BITS) - 1
+ADC_BITS: int = 12
+ADC_MAX: int  = (2 ** ADC_BITS) - 1
 
 
 class StatusFlag(IntEnum):
+    # Must match the StatusFlag enum of the firmware.
     STATUS_OK           = 0
     ADC_ERROR           = 1
     ADC_SATURATION      = 2
@@ -32,6 +32,7 @@ class StatusFlag(IntEnum):
 
 
 class Reading(NamedTuple):
+    # One validated packet.
     t_ms: int
     raw: int
     status: StatusFlag
@@ -44,6 +45,7 @@ def calculate_checksum(
     data: str
 ) -> int:
     
+    # XOR of every character between '$' and '*'.
     checksum = 0
     for char in data:
         checksum ^= ord(char)
@@ -64,12 +66,14 @@ def parse_packet(
         if not separator or not checksum_text:
             return None
 
+        # Verifies the checksum before the fields are read.
         received_checksum = int(checksum_text, 16)
         calculated_checksum = calculate_checksum(payload)
 
         if received_checksum != calculated_checksum:
             return None
 
+        # Converts the text fields; invalid values reject the packet.
         fields = payload.split(",")
         if len(fields) != 4 or fields[0] != "PEND":
             return None
@@ -119,18 +123,23 @@ def parse_line(
 
 
 class SensorWorker(mp.Process):
-    # Reads the Teensy serial stream in a child process and enqueue's valid readings.
-    
+
+    # Reads the Teensy serial stream in a child process and enqueues valid readings.
     def __init__(
         self,
         out_queue,
-        port: Optional[str] = None
+        port: Optional[str] = None,
+        baudrate: int = BAUDRATE,
+        serial_timeout: float = SERIAL_TIMEOUT
     ):
         
         super().__init__(daemon=True)
         self.out_queue = out_queue
         self.port = port if port is not None else PORT
+        self.baudrate = baudrate
+        self.serial_timeout = serial_timeout
 
+        # Shared with the child process; used to stop it & count packets.
         self.stop_event = mp.Event()
         self.received_packets = mp.Value("i", 0)
         self.bad_lines = mp.Value("i", 0)
@@ -150,8 +159,8 @@ class SensorWorker(mp.Process):
             # Opens the port in run(), not __init__. Referenced in the notebook.
             ser = serial.serial_for_url(
                 self.port,
-                BAUDRATE,
-                timeout=SERIAL_TIMEOUT,
+                self.baudrate,
+                timeout=self.serial_timeout,
             )
             ser.reset_input_buffer()
 
@@ -168,6 +177,7 @@ class SensorWorker(mp.Process):
                         self.bad_lines.value += 1
                     continue
 
+                # Derives the sample frequency from the MCU timestamps.
                 if previous_time is None:
                     frequency = 0.0
                 else:

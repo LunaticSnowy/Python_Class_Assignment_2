@@ -1,91 +1,115 @@
 
 import multiprocessing as mp
-import time
-from datetime import datetime
+import sys
+from pathlib import Path
+
+from PyQt6.QtWidgets import QApplication
 
 from sensor_worker import SensorWorker
 from processor import DataProcessor
 from logger import DataLogger
+from gui.main_window import MainWindow, WindowConfig
+from gui.pendulum_view import PendulumStyle
 
 # Config.
-PORT: str = "COM3"
+# Serial.
+PORT: str             = "COM3"
+BAUDRATE: int         = 115200
+SERIAL_TIMEOUT: float = 0.1
+QUEUE_SIZE: int       = 500
+
+# Processing.
+SAMPLE_RATE_HZ: int      = 100
+PLOT_WINDOW_S: int       = 10
+BUFFER_SIZE: int         = SAMPLE_RATE_HZ * PLOT_WINDOW_S
+DEGREES_PER_COUNT: float = 0.03
+
+# Calibration & logging.
 CALIBRATION_SAMPLES: int = 315
-LOG_DIR: str = "logs"
+PROJECT_DIR: Path        = Path(__file__).resolve().parent.parent
+CALIBRATION_FILE: str    = str(PROJECT_DIR / "calibration.json")
+LOG_DIR: str             = str(PROJECT_DIR / "logs")
+
+# Dashboard.
+WINDOW_WIDTH: int    = 1100
+WINDOW_HEIGHT: int   = 750
+GUI_INTERVAL_MS: int = 33
+HISTOGRAM_BINS: int  = 20
+PLOT_BACKGROUND: str = "w"
+PLOT_COLOR: str      = "#1565c0"
+ERROR_COLOR: str     = "#c62828"
+HISTOGRAM_COLOR: tuple[int, int, int, int] = (21, 101, 192, 150)
+
+# Pendulum view.
+PENDULUM_STYLE: PendulumStyle = PendulumStyle(
+    minimum_size=260,
+    length_ratio=0.4,
+    bob_radius=14,
+    pivot_radius=5,
+    rod_width=3,
+    background_color="white",
+    rod_color="#37474f",
+    bob_color="#1565c0",
+    rest_line_color="#b0bec5"
+)
 
 
 def main(
 ) -> None:
-    
-    readings = mp.Queue(maxsize=500)
+
+    # The queue connects the sensor process to the GUI.
+    data_queue = mp.Queue(maxsize=QUEUE_SIZE)
 
     sensor = SensorWorker(
-        out_queue=readings,
-        port=PORT
+        out_queue=data_queue,
+        port=PORT,
+        baudrate=BAUDRATE,
+        serial_timeout=SERIAL_TIMEOUT
     )
 
     processor = DataProcessor(
-        buffer_size=1000,
-        degrees_per_count=0.03
+        buffer_size=BUFFER_SIZE,
+        degrees_per_count=DEGREES_PER_COUNT
     )
 
     logger = DataLogger()
 
-    sensor.start()
+    # Bundles the settings of the main window.
+    window_config = WindowConfig(
+        width=WINDOW_WIDTH,
+        height=WINDOW_HEIGHT,
+        gui_interval_ms=GUI_INTERVAL_MS,
+        plot_window_s=PLOT_WINDOW_S,
+        histogram_bins=HISTOGRAM_BINS,
+        calibration_samples=CALIBRATION_SAMPLES,
+        calibration_file=CALIBRATION_FILE,
+        log_dir=LOG_DIR,
+        plot_background=PLOT_BACKGROUND,
+        plot_color=PLOT_COLOR,
+        histogram_color=HISTOGRAM_COLOR,
+        error_color=ERROR_COLOR
+    )
 
     try:
-        # Calibration.
-        print("Starting calibration...")
+        # Builds the window before the sensor starts.
+        app = QApplication(sys.argv)
 
-        processor.start_calibration()
+        window = MainWindow(
+            data_queue=data_queue,
+            sensor=sensor,
+            processor=processor,
+            logger=logger,
+            config=window_config,
+            pendulum_style=PENDULUM_STYLE
+        )
 
-        while len(processor.calibration_samples) < CALIBRATION_SAMPLES:
+        sensor.start()
+        window.show()
 
-            processor.process_queue(readings)
-
-            if not sensor.is_alive():
-                raise RuntimeError("Sensor worker stopped unexpectedly.")
-
-            time.sleep(0.01)
-
-        processor.set_zero_offset()
-        
-        processor.stop_calibration()
-
-        print("Calibration complete.")
-        print(f"Zero offset: {processor.zero_offset:.2f}")
-        print("----------------------")
-
-        # Measuring.
-        processor.start_measurement()
-
-        # A unique name per run; so earlier logs are not overwritten.
-        logger.start_logging(f"{LOG_DIR}/pendulum_{datetime.now():%Y%m%d_%H%M%S}.csv")
-
-        print("Starting measurement...\n")
-
-        while True:
-
-            processed_readings = processor.process_queue(readings)
-            logger.log_readings(processed_readings)
-
-            for reading in processed_readings:
-
-                print(f"Timestamp: {reading.t_ms} ms")
-                print(f"Raw ADC:   {reading.raw}")
-                print(f"Angle:     {reading.angle:.2f} degrees")
-                print(f"Status:    {reading.status}")
-                print("----------------------")
-
-            if not sensor.is_alive():
-                raise RuntimeError("Sensor worker stopped unexpectedly.")
-
-            time.sleep(0.01)
-
-    except KeyboardInterrupt:
-        print("\nStopping measurement...")
+        # Blocks until the window is closed.
+        app.exec()
 
     finally:
-
         # Stops the processor.
         if processor.mode.name == "MEASURING":
             processor.stop_measurement()
@@ -93,6 +117,7 @@ def main(
         elif processor.mode.name == "CALIBRATING":
             processor.stop_calibration()
 
+        # Closes an active log file.
         logger.stop_logging()
 
         # Stops the sensor worker.
@@ -101,31 +126,26 @@ def main(
 
         # Final statistics.
         print("\nMeasurement statistics:")
-
         stats = processor.calculate_statistics()
-
         for name, value in stats.items():
             print(f"{name}: {value}")
 
         print("\nSensor statistics:")
-
         sensor_stats = sensor.statistics()
-
         for name, value in sensor_stats.items():
             print(f"{name}: {value}")
 
         print("\nLogger statistics:")
-
         logger_stats = logger.statistics()
-
         for name, value in logger_stats.items():
             print(f"{name}: {value}")
 
-        readings.close()
-        readings.join_thread()
+        # Releases the queue.
+        data_queue.close()
+        data_queue.join_thread()
 
 
 if __name__ == "__main__":
-
+    # Required for multiprocessing on Windows executables.
     mp.freeze_support()
     main()

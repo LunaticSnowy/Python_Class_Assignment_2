@@ -7,8 +7,8 @@ from processor import ProcessedReading
 
 
 class DataLogger:
-    # Writes processed measurement readings to a .csv file.
 
+    # Writes processed measurement readings to a .csv file.
     def __init__(
         self
     ):
@@ -34,8 +34,10 @@ class DataLogger:
         if file_path.suffix.lower() != ".csv":
             raise ValueError("path must end in .csv.")
 
+        # Creates the log folder when it does not exist yet.
         file_path.parent.mkdir(parents=True, exist_ok=True)
 
+        # Opens the file & writes the header row.
         self.csv_file = file_path.open("w", newline="", encoding="utf-8")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(ProcessedReading._fields)
@@ -50,6 +52,7 @@ class DataLogger:
         readings: list[ProcessedReading]
     ) -> bool:
 
+        # Nothing is written when no log is active.
         if self.csv_file is None or self.csv_writer is None:
             return False
 
@@ -68,6 +71,7 @@ class DataLogger:
         if self.csv_file is None:
             return False
 
+        # Closes the file & resets the logger state.
         self.csv_file.close()
         self.csv_file = None
         self.csv_writer = None
@@ -79,6 +83,7 @@ class DataLogger:
         self
     ) -> dict:
 
+        # Snapshot of the current or last log.
         return {
             "logged_samples": self.logged_samples,
             "log_file": str(self.path) if self.path is not None else None,

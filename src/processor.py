@@ -1,38 +1,41 @@
 
-from collections import deque
 import queue
+from collections import deque
 from enum import Enum
 from math import sqrt
 from statistics import mean
 from typing import NamedTuple, Optional
 
 
-ADC_BITS = 12
-ADC_MAX  = (2 ** ADC_BITS) - 1
+ADC_BITS: int = 12
+ADC_MAX: int  = (2 ** ADC_BITS) - 1
 
 
 class PendulumMode(Enum):
+    # The mutually exclusive modes of the dashboard.
     IDLE        = 0
     CALIBRATING = 1
     MEASURING   = 2
 
 
 class ProcessedReading(NamedTuple):
+    # One converted measurement; the field names form the .csv header.
     t_ms: int
     raw: int
-    angle: float
+    angle: Optional[float]
     status: int
 
 
 class DataProcessor:
-    # Manages calibrating, angle conversion, buffers, and live statistics.
 
+    # Manages calibrating, angle conversion, buffers, and live statistics.
     def __init__(
         self,
         buffer_size: int = 1000,
         degrees_per_count: float = 1.0
     ):
 
+        # Rejects settings that would break the buffers or the angle conversion.
         if buffer_size <= 0:
             raise ValueError("buffer_size must be greater than zero.")
         if degrees_per_count <= 0:
@@ -40,16 +43,22 @@ class DataProcessor:
 
         self.mode = PendulumMode.IDLE
 
+        # Status of the latest reading; None until data arrives.
+        self.sensor_status: Optional[int] = None
+
         self.degrees_per_count = degrees_per_count
 
+        # No zero offset is known until the first calibration.
         self.zero_offset: Optional[float] = None
         self.calibrated = False
         self.calibration_samples = []
 
+        # Ring buffers; the oldest sample is dropped once they are full.
         self.timestamps = deque(maxlen=buffer_size)
         self.angles = deque(maxlen=buffer_size)
         self.processed_readings = deque(maxlen=buffer_size)
 
+        # Keeps every angle of the run; unlike the ring buffers.
         self.measurement_angles = []
 
     def start_calibration(
@@ -67,6 +76,7 @@ class DataProcessor:
     def set_zero_offset(
         self
     ) -> bool:
+
         """ 
             Uses the average of collected calibration samples as the zero offset.
             
@@ -74,7 +84,6 @@ class DataProcessor:
                 If the collected calibration samples don't cover exactly 1 period of my sine wave; it can't determine the zero offset reliably.
                 I could potentially fix this later on; for now I will leave it as is.
         """
-        
         if self.mode != PendulumMode.CALIBRATING:
             return False
 
@@ -92,6 +101,7 @@ class DataProcessor:
         if self.mode != PendulumMode.CALIBRATING:
             return False
 
+        # Leaves calibration mode; the zero offset is kept.
         self.mode = PendulumMode.IDLE
         return True
 
@@ -103,6 +113,7 @@ class DataProcessor:
         if self.mode != PendulumMode.IDLE or not self.calibrated:
             return False
 
+        # Every measurement starts with empty buffers.
         self.mode = PendulumMode.MEASURING
         self.measurement_angles.clear()
         self.timestamps.clear()
@@ -117,31 +128,54 @@ class DataProcessor:
         if self.mode != PendulumMode.MEASURING:
             return False
 
+        # The buffers are kept, so the last results remain available.
         self.mode = PendulumMode.IDLE
         return True
+
+    def update_sensor_status(
+        self,
+        reading
+    ) -> None:
+
+        self.sensor_status = int(reading.status)
 
     def process_reading(
         self,
         reading
     ) -> Optional[ProcessedReading]:
 
-        # Ignore readings with a non OK sensor status.
-        if int(reading.status) != 0:
-            return None
+        self.update_sensor_status(reading)
+        faulty = self.sensor_status != 0
 
+        # Ignore readings outside the 12b ADC range.
         if not 0 <= reading.raw <= ADC_MAX:
             return None
 
+        # Calibration only collects raw samples; nothing is converted.
         if self.mode == PendulumMode.CALIBRATING:
-            self.calibration_samples.append(reading.raw)
+
+            # Faulty readings would corrupt the zero offset.
+            if not faulty:
+                self.calibration_samples.append(reading.raw)
+
             return None
 
         if self.mode != PendulumMode.MEASURING:
             return None
 
+        # Faulty readings are passed on for logging, but get no angle.
+        if faulty:
+            return ProcessedReading(
+                t_ms=reading.t_ms,
+                raw=reading.raw,
+                angle=None,
+                status=int(reading.status)
+            )
+
         if self.zero_offset is None:
             return None
 
+        # Converts the raw value to degrees relative to the zero offset.
         angle = (reading.raw - self.zero_offset) * self.degrees_per_count
 
         processed = ProcessedReading(
@@ -151,6 +185,7 @@ class DataProcessor:
             status=int(reading.status)
         )
 
+        # Stores the result for the plot, statistics & histogram.
         self.timestamps.append(reading.t_ms)
         self.angles.append(angle)
         self.processed_readings.append(processed)
@@ -168,6 +203,7 @@ class DataProcessor:
         processed_readings = []
         items_read = 0
 
+        # Reads until the queue is empty or max_items is reached.
         while max_items is None or items_read < max_items:
             try:
                 reading = in_queue.get_nowait()
@@ -197,6 +233,7 @@ class DataProcessor:
             }
 
         values = list(self.angles)
+        # RMS: the root of the mean of the squared angles.
         rms = sqrt(sum(value ** 2 for value in values) / len(values))
 
         return {
@@ -223,6 +260,7 @@ class DataProcessor:
         minimum = min(values)
         maximum = max(values)
 
+        # Builds the bin edges; equal values get a small range around them.
         if minimum == maximum:
             width = 1.0
             edges = [minimum - width / 2 + i * width / bins for i in range(bins + 1)]
@@ -230,6 +268,7 @@ class DataProcessor:
             width = (maximum - minimum) / bins
             edges = [minimum + i * width for i in range(bins + 1)]
 
+        # Counts how many angles fall into each bin.
         counts = [0] * bins
 
         for value in values:
@@ -250,6 +289,7 @@ class DataProcessor:
         self
     ) -> dict:
 
+        # Snapshot of the calibration state.
         return {
             "sample_count": len(self.calibration_samples),
             "zero_offset": self.zero_offset,

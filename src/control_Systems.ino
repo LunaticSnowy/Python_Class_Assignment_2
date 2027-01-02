@@ -1,3 +1,4 @@
+
 /*
   This is written for a Teensy 4.1.
   Uses USB CDC to transmit over the USB cable.
@@ -10,6 +11,7 @@ constexpr unsigned long TX_FREQUENCY_HZ  = 100;
 constexpr unsigned long TX_INTERVAL_US   = (1000000UL / TX_FREQUENCY_HZ);
 unsigned  long          lastTransmission = 0;
 
+// Internal states of the firmware.
 enum class SystemState : uint8_t
 {
     INITIALIZING,
@@ -19,6 +21,7 @@ enum class SystemState : uint8_t
 
 SystemState systemState = SystemState::INITIALIZING;
 
+// Used in every packet; must match StatusFlag in sensor_worker.py.
 enum class StatusFlag : uint8_t
 {
     STATUS_OK               = 0,
@@ -33,7 +36,8 @@ enum class StatusFlag : uint8_t
 StatusFlag currentStatus = StatusFlag::INITIALIZING;
 
 // Simulated 12b ADC.
-constexpr uint16_t ADC_MAX = 4095;
+constexpr uint16_t ADC_BITS = 12;
+constexpr uint16_t ADC_MAX  = (1U << ADC_BITS) - 1;
 uint16_t lastRawADC = 0;
 
 // Simulated ADC value.
@@ -95,12 +99,14 @@ void sendPacket(uint32_t timestamp,
     Serial.print(payload);
     Serial.print('*');
 
+    // Always two hex digits.
     if (checksum < 0x10)
         Serial.print('0');
 
     Serial.println(checksum, HEX);
 }
 
+// Starts USB CDC.
 void setup(void)
 {
     Serial.begin(115200);
@@ -108,6 +114,7 @@ void setup(void)
 
 void loop(void)
 {
+    // Sends at a fixed 100 Hz without blocking.
     unsigned long currentTime = micros();
 
     if ((uint32_t)(currentTime - lastTransmission) >= TX_INTERVAL_US)
@@ -120,6 +127,7 @@ void loop(void)
         {
             case SystemState::INITIALIZING:
             {
+                // Reports INITIALIZING in the first packet.
                 currentStatus = StatusFlag::INITIALIZING;
 
                 // Initialization complete.
