@@ -1,18 +1,21 @@
 
 import multiprocessing as mp
-#import queue
 import time
+from datetime import datetime
 
 from sensor_worker import SensorWorker
 from processor import DataProcessor
+from logger import DataLogger
 
 # Config.
 PORT: str = "COM3"
 CALIBRATION_SAMPLES: int = 315
+LOG_DIR: str = "logs"
 
 
 def main(
-):
+) -> None:
+    
     readings = mp.Queue(maxsize=500)
 
     sensor = SensorWorker(
@@ -24,6 +27,8 @@ def main(
         buffer_size=1000,
         degrees_per_count=0.03
     )
+
+    logger = DataLogger()
 
     sensor.start()
 
@@ -53,11 +58,15 @@ def main(
         # Measuring.
         processor.start_measurement()
 
+        # A unique name per run; so earlier logs are not overwritten.
+        logger.start_logging(f"{LOG_DIR}/pendulum_{datetime.now():%Y%m%d_%H%M%S}.csv")
+
         print("Starting measurement...\n")
 
         while True:
 
             processed_readings = processor.process_queue(readings)
+            logger.log_readings(processed_readings)
 
             for reading in processed_readings:
 
@@ -84,6 +93,8 @@ def main(
         elif processor.mode.name == "CALIBRATING":
             processor.stop_calibration()
 
+        logger.stop_logging()
+
         # Stops the sensor worker.
         if sensor.is_alive():
             sensor.stop()
@@ -101,6 +112,13 @@ def main(
         sensor_stats = sensor.statistics()
 
         for name, value in sensor_stats.items():
+            print(f"{name}: {value}")
+
+        print("\nLogger statistics:")
+
+        logger_stats = logger.statistics()
+
+        for name, value in logger_stats.items():
             print(f"{name}: {value}")
 
         readings.close()
